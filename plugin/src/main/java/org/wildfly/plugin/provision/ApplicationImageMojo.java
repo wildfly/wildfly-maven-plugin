@@ -32,6 +32,7 @@ import org.apache.maven.settings.Settings;
 import org.apache.maven.settings.crypto.DefaultSettingsDecryptionRequest;
 import org.apache.maven.settings.crypto.SettingsDecrypter;
 import org.apache.maven.settings.crypto.SettingsDecryptionResult;
+import org.jboss.galleon.universe.maven.MavenArtifact;
 import org.wildfly.plugin.common.PropertyNames;
 import org.wildfly.plugin.core.Constants;
 
@@ -470,15 +471,15 @@ public class ApplicationImageMojo extends PackageServerMojo {
         final Path imageDeploymentsDir = targetDir.resolve(IMAGE_DEPLOYMENTS_DIR);
         final List<String> names = new ArrayList<>();
         // Sort the deployments to generate a reproducible Dockerfile
-        for (Map.Entry<String, Path> deployment : new TreeMap<>(getDeployments()).entrySet()) {
-            if (Files.notExists(deployment.getValue())) {
-                getLog().warn("The file " + deployment.getValue() + " doesn't exist, it will be not deployed.");
+        for (Map.Entry<String, MavenArtifact> deployment : new TreeMap<>(getDeployments()).entrySet()) {
+            if (Files.notExists(deployment.getValue().getPath())) {
+                getLog().warn("The file " + deployment.getValue().getPath() + " doesn't exist, it will be not deployed.");
                 continue;
             }
             final Path target = imageDeploymentsDir.resolve(deployment.getKey());
             Files.createDirectories(imageDeploymentsDir);
-            getLog().info("Copy deployment " + deployment.getValue() + " to " + target);
-            Files.copy(deployment.getValue(), target, StandardCopyOption.REPLACE_EXISTING);
+            getLog().info("Copy deployment " + deployment.getValue().getPath() + " to " + target);
+            Files.copy(deployment.getValue().getPath(), target, StandardCopyOption.REPLACE_EXISTING);
             names.add(deployment.getKey());
         }
         return names;
