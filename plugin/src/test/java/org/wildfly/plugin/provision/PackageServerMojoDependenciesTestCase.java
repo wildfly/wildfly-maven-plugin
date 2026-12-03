@@ -9,12 +9,14 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.apache.maven.artifact.Artifact;
 import org.apache.maven.artifact.DefaultArtifact;
 import org.apache.maven.artifact.handler.DefaultArtifactHandler;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.project.MavenProject;
+import org.jboss.galleon.universe.maven.MavenArtifact;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,7 +42,7 @@ public class PackageServerMojoDependenciesTestCase {
             throws Exception {
         final Dependency dependency = dependency(declaredVersion, null);
         final Artifact artifact = artifact(resolvedVersion, null);
-        final Map<String, Path> deployments = deployments(List.of(dependency), artifact);
+        final Map<String, Path> deployments = deploymentPaths(List.of(dependency), artifact);
         Assertions.assertEquals(included ? Map.of(artifact.getFile().getName(), artifact.getFile().toPath()) : Map.of(),
                 deployments);
     }
@@ -54,7 +56,7 @@ public class PackageServerMojoDependenciesTestCase {
     public void testSnapshotClassifierIsIncluded() throws Exception {
         final Artifact artifact = artifact("1.0-20261009.180000-1", "web");
         Assertions.assertEquals(Map.of(artifact.getFile().getName(), artifact.getFile().toPath()),
-                deployments(List.of(dependency("1.0-SNAPSHOT", "web")), artifact));
+                deploymentPaths(List.of(dependency("1.0-SNAPSHOT", "web")), artifact));
     }
 
     @Test
@@ -80,7 +82,14 @@ public class PackageServerMojoDependenciesTestCase {
         return artifact;
     }
 
-    private Map<String, Path> deployments(final List<Dependency> dependencies, final Artifact artifact) throws Exception {
+    private Map<String, Path> deploymentPaths(final List<Dependency> dependencies, final Artifact artifact)
+            throws Exception {
+        return deployments(dependencies, artifact).entrySet().stream()
+                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getPath()));
+    }
+
+    private Map<String, MavenArtifact> deployments(final List<Dependency> dependencies, final Artifact artifact)
+            throws Exception {
         final PackageServerMojo mojo = new PackageServerMojo();
         mojo.project = new MavenProject();
         mojo.project.setDependencies(dependencies);

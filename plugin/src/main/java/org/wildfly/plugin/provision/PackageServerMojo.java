@@ -17,6 +17,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +45,7 @@ import org.jboss.galleon.ProvisioningException;
 import org.jboss.galleon.api.GalleonBuilder;
 import org.jboss.galleon.api.config.GalleonProvisioningConfig;
 import org.jboss.galleon.maven.plugin.util.MvnMessageWriter;
+import org.jboss.galleon.universe.maven.MavenArtifact;
 import org.jboss.galleon.util.IoUtils;
 import org.wildfly.glow.ScanResults;
 import org.wildfly.plugin.cli.BaseCommandConfiguration;
@@ -57,6 +59,7 @@ import org.wildfly.plugin.deployment.MojoDeploymentException;
 import org.wildfly.plugin.deployment.PackageType;
 import org.wildfly.plugin.tools.GalleonUtils;
 import org.wildfly.plugin.tools.bootablejar.BootableJarSupport;
+import org.wildfly.plugin.tools.bootablejar.SBOMArtifact;
 
 /**
  * Provision a server, copy extra content and deploy primary artifact if it exists.
@@ -363,13 +366,16 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
     @Parameter(property = "wildfly.stability")
     private String stability;
 
+    @Parameter(alias = "aggregate-sboms", property = "wildfly.aggregate-sboms", defaultValue = "true")
+    private boolean aggregateSBOMS;
+
     @Inject
     private OfflineCommandExecutor commandExecutor;
 
     private GalleonProvisioningConfig config;
 
     // Used to only collect additional deployments once
-    private Map<String, Path> deployments;
+    private Map<String, MavenArtifact> deployments;
 
     @Override
     protected GalleonProvisioningConfig getDefaultConfig() throws ProvisioningException {
@@ -389,9 +395,11 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
             if (primaryDeployment != null) {
                 allDeployments.add(primaryDeployment);
             }
-            Map<String, Path> extraDeps = getDeployments();
+            Map<String, MavenArtifact> extraDeps = getDeployments();
             if (!extraDeps.isEmpty()) {
-                allDeployments.addAll(extraDeps.values());
+                for (MavenArtifact ma : extraDeps.values()) {
+                    allDeployments.add(ma.getPath());
+                }
             }
             try (ScanResults results = Utils.scanDeployment(discoverProvisioningInfo,
                     layers,
@@ -407,6 +415,13 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
                     layersConfigurationFileName,
                     getProvisionedConfigurationFileName(layersConfigurationFileName), bootableJar)) {
                 config = results.getProvisioningConfig();
+                if (galleonOptions != null && !galleonOptions.isEmpty()) {
+                    GalleonProvisioningConfig.Builder confUpdater = GalleonProvisioningConfig.builder(config);
+                    for (String key : galleonOptions.keySet()) {
+                        confUpdater.addOption(key, galleonOptions.get(key));
+                    }
+                    config = confUpdater.build();
+                }
                 return config;
             }
         } catch (Exception ex) {
@@ -472,7 +487,7 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
      *
      * @throws MojoExecutionException if a dependency could not be resolved
      */
-    protected Map<String, Path> getDeployments() throws MojoExecutionException {
+    protected Map<String, MavenArtifact> getDeployments() throws MojoExecutionException {
         // Check if we've already processed the deployments
         if (deployments != null) {
             return deployments;
@@ -506,19 +521,58 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
         }
         final ArtifactFilter filter = new AndArtifactFilter(filters);
         final Set<Artifact> projectArtifacts = project.getArtifacts();
-        final Set<Artifact> deployments = projectArtifacts.stream()
+        final Set<Artifact> deploymentArtifacts = projectArtifacts.stream()
                 .filter(filter::include)
                 .collect(Collectors.toSet());
-        final Map<String, Path> deploymentPaths = new LinkedHashMap<>();
-        for (var artifact : deployments) {
+        deployments = new LinkedHashMap<>();
+        for (var artifact : deploymentArtifacts) {
             final File f = artifact.getFile();
             if (f == null) {
                 throw new MojoExecutionException("Deployment not found " + artifact);
             }
             final Path p = f.toPath();
-            deploymentPaths.put(p.getFileName().toString(), p);
+            deployments.put(p.getFileName().toString(), toMavenArtifact(artifact));
         }
-        return this.deployments = Map.copyOf(deploymentPaths);
+        return this.deployments;
+    }
+
+    private static MavenArtifact toMavenArtifact(Artifact artifact) {
+        MavenArtifact ma = new MavenArtifact();
+        ma.setGroupId(artifact.getGroupId());
+        ma.setArtifactId(artifact.getArtifactId());
+        ma.setVersion(artifact.getVersion());
+        ma.setClassifier(artifact.getClassifier());
+        if (artifact.getFile() != null) {
+            ma.setPath(artifact.getFile().toPath());
+        }
+        ma.setExtension(artifact.getType());
+        return ma;
+    }
+
+    /**
+     * The Bootable JAR is the subject of the aggregated SBOM. Its artifact id is the name of the generated file, without
+     * the {@code .jar} extension (e.g.: {@code my-app-bootable}), the group and version are the ones of the project.
+     */
+    private SBOMArtifact bootableJarSBOMArtifact(String jarName) {
+        MavenArtifact ma = new MavenArtifact();
+        ma.setGroupId(project.getGroupId());
+        ma.setArtifactId(jarName.endsWith(".jar") ? jarName.substring(0, jarName.length() - ".jar".length()) : jarName);
+        ma.setVersion(project.getVersion());
+        return SBOMArtifact.fromMaven(ma);
+    }
+
+    private static SBOMArtifact toSBOMArtifact(MavenArtifact artifact) {
+        return SBOMArtifact.fromMaven(artifact, artifact.getExtension());
+    }
+
+    private MavenArtifact primaryDeploymentArtifact(Path deployment) {
+        MavenArtifact ma = new MavenArtifact();
+        ma.setGroupId(project.getGroupId());
+        ma.setArtifactId(project.getArtifactId());
+        ma.setVersion(project.getVersion());
+        ma.setPath(deployment);
+        ma.setExtension(project.getPackaging());
+        return ma;
     }
 
     @Override
@@ -536,17 +590,25 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
         } catch (IOException ex) {
             throw new MojoExecutionException(ex.getLocalizedMessage(), ex);
         }
-
+        Map<String, SBOMArtifact> allDeployments = new HashMap<>();
         if (!skipDeployment) {
             Path primaryDeployment = getDeploymentContent();
             if (primaryDeployment != null) {
-                deploy(primaryDeployment, getDeploymentTargetName());
+                String name = getDeploymentTargetName();
+                deploy(primaryDeployment, name);
+                // Only a deployment that has been copied to the server is part of the SBOM.
+                if (Files.exists(primaryDeployment)) {
+                    allDeployments.put(name, toSBOMArtifact(primaryDeploymentArtifact(primaryDeployment)));
+                }
             }
             // Handle extra deployments
             try {
-                Map<String, Path> extraPaths = getDeployments();
-                for (Entry<String, Path> p : extraPaths.entrySet()) {
-                    deploy(p.getValue(), p.getKey());
+                Map<String, MavenArtifact> extraArtifacts = getDeployments();
+                for (Entry<String, MavenArtifact> p : extraArtifacts.entrySet()) {
+                    deploy(p.getValue().getPath(), p.getKey());
+                }
+                for (Entry<String, MavenArtifact> p : extraArtifacts.entrySet()) {
+                    allDeployments.put(p.getKey(), toSBOMArtifact(p.getValue()));
                 }
             } catch (Exception ex) {
                 throw new MojoExecutionException(ex.getLocalizedMessage(), ex);
@@ -583,7 +645,7 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
 
             GalleonUtils.cleanupServer(jbossHome);
             if (bootableJar) {
-                packageBootableJar(jbossHome, config);
+                packageBootableJar(jbossHome, config, allDeployments);
             }
         } catch (Exception ex) {
             throw new MojoExecutionException(ex.getLocalizedMessage(), ex);
@@ -598,7 +660,8 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
         projectHelper.attachArtifact(project, "jar", bootableJarInstallArtifactClassifier, jarFile.toFile());
     }
 
-    private void packageBootableJar(Path jbossHome, GalleonProvisioningConfig activeConfig) throws Exception {
+    private void packageBootableJar(Path jbossHome, GalleonProvisioningConfig activeConfig,
+            Map<String, SBOMArtifact> deployments) throws Exception {
         String jarName = bootableJarName;
         Path targetPath = Paths.get(project.getBuild().getDirectory());
         Path targetJarFile = targetPath.toAbsolutePath()
@@ -607,7 +670,8 @@ public class PackageServerMojo extends AbstractProvisionServerMojo {
         BootableJarSupport.packageBootableJar(targetJarFile, targetPath,
                 activeConfig, jbossHome,
                 artifactResolver,
-                new MvnMessageWriter(getLog()), stability == null ? null : stability);
+                new MvnMessageWriter(getLog()), stability == null ? null : stability, deployments,
+                bootableJarSBOMArtifact(jarName), aggregateSBOMS);
         attachJar(targetJarFile);
         getLog().info("Bootable JAR packaging DONE. To run the server: java -jar " + targetJarFile);
 
